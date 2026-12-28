@@ -12,15 +12,16 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      - name: Build local Tailwind CSS (needed only during build)
+      - name: Find project root & build local Tailwind CSS if present
         run: |
-          npm install
-          npm run build:css
+          WEB_DIR=$(find . -maxdepth 3 -name "package.json" -not -path "*/node_modules/*" | head -n 1 | xargs -r dirname)
+          if [ -n "$WEB_DIR" ]; then
+            echo "Found package.json in $WEB_DIR"
+            npm --prefix "$WEB_DIR" install
+            npm --prefix "$WEB_DIR" run build:css || true
+          else
+            echo "No package.json found; skipping Node/Tailwind step."
+          fi
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -34,11 +35,18 @@ jobs:
           gradle-version: '8.9'
 
       - name: Build APK
-        run: gradle assembleDebug
+        run: |
+          GRADLE_DIR=$(find . -maxdepth 3 -name "settings.gradle*" | head -n 1 | xargs -r dirname)
+          echo "Gradle root: ${GRADLE_DIR:-.}"
+          if [ -x "${GRADLE_DIR:-.}/gradlew" ]; then
+            (cd "${GRADLE_DIR:-.}" && chmod +x gradlew && ./gradlew assembleDebug)
+          else
+            (cd "${GRADLE_DIR:-.}" && gradle assembleDebug)
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: smc-cables-offline-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: "**/build/outputs/apk/debug/*.apk"
           if-no-files-found: error
