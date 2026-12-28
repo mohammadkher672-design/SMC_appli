@@ -1,4 +1,4 @@
-name: Build offline Android APK
+name: Build AI Studio ZIP to APK
 
 on:
   workflow_dispatch:
@@ -12,15 +12,48 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Find project root & build local Tailwind CSS if present
+      - name: Unzip project archive if present
         run: |
-          WEB_DIR=$(find . -maxdepth 3 -name "package.json" -not -path "*/node_modules/*" | head -n 1 | xargs -r dirname)
-          if [ -n "$WEB_DIR" ]; then
-            echo "Found package.json in $WEB_DIR"
-            npm --prefix "$WEB_DIR" install
-            npm --prefix "$WEB_DIR" run build:css || true
+          ZIP_FILE=$(find . -maxdepth 3 -name "*.zip" | head -n 1)
+          if [ -n "$ZIP_FILE" ]; then
+            echo "Extracting $ZIP_FILE"
+            unzip -o "$ZIP_FILE" -d ai_studio_src
+          fi
+
+      - name: Locate web app root
+        id: root
+        run: |
+          PKG_PATH=$(find . -maxdepth 4 -name "package.json" -not -path "*/node_modules/*" | head -n 1)
+          if [ -z "$PKG_PATH" ]; then
+            echo "package.json not found"
+            exit 1
+          fi
+          APP_DIR=$(dirname "$PKG_PATH")
+          echo "dir=$APP_DIR" >> "$GITHUB_OUTPUT"
+          echo "Using app dir: $APP_DIR"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies and build web app
+        working-directory: ${{ steps.root.outputs.dir }}
+        run: |
+          npm install
+          npm run build
+
+      - name: Setup Capacitor Android wrapper
+        working-directory: ${{ steps.root.outputs.dir }}
+        run: |
+          OUT_DIR="dist"
+          [ -d "build" ] && OUT_DIR="build"
+          if [ ! -d "android" ]; then
+            npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+            npx cap init "SMC Cables" "com.smc.cables" --web-dir "$OUT_DIR"
+            npx cap add android
           else
-            echo "No package.json found; skipping Node/Tailwind step."
+            npx cap sync android
           fi
 
       - name: Set up Java
@@ -29,24 +62,15 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-
-      - name: Build APK
+      - name: Build Debug APK
+        working-directory: ${{ steps.root.outputs.dir }}/android
         run: |
-          GRADLE_DIR=$(find . -maxdepth 3 -name "settings.gradle*" | head -n 1 | xargs -r dirname)
-          echo "Gradle root: ${GRADLE_DIR:-.}"
-          if [ -x "${GRADLE_DIR:-.}/gradlew" ]; then
-            (cd "${GRADLE_DIR:-.}" && chmod +x gradlew && ./gradlew assembleDebug)
-          else
-            (cd "${GRADLE_DIR:-.}" && gradle assembleDebug)
-          fi
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: smc-cables-offline-apk
-          path: "**/build/outputs/apk/debug/*.apk"
+          name: smc-cables-apk
+          path: ${{ steps.root.outputs.dir }}/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
